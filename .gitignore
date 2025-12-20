@@ -1,0 +1,60 @@
+# ------------------------------------------------------
+# GLOBAL / OS / EDITORS
+# ------------------------------------------------------
+.DS_Store
+Thumbs.db
+*.log
+.vscode/
+.idea/
+*.swp
+.clang-format
+
+# ------------------------------------------------------
+# FRONTEND: react-scope
+# ------------------------------------------------------
+# Dependencies (Heavy folder, never commit)
+react-scope/node_modules/
+
+# Production Build Output
+react-scope/build/
+react-scope/dist/
+
+# Local Environment Variables
+react-scope/.env.local
+react-scope/.env.development.local
+react-scope/.env.test.local
+react-scope/.env.production.local
+
+# Package Manager Logs
+react-scope/npm-debug.log*
+react-scope/yarn-debug.log*
+react-scope/yarn-error.log*
+
+# ------------------------------------------------------
+# BACKEND: cpp
+# ------------------------------------------------------
+# CMake Build Directory
+cpp/build/
+cpp/bin/
+cpp/out/
+
+# The Compiled Executable
+cpp/osc_server
+
+# Intermediate Object Files (If compiling manually without a build dir)
+*.o
+*.obj
+
+# Shared/Static Libraries
+*.so
+*.dylib
+*.dll
+*.a
+*.lib
+
+# CMake Auto-generated files (If you accidentally run cmake . instead of cmake ..)
+cpp/CMakeCache.txt
+cpp/CMakeFiles/
+cpp/cmake_install.cmake
+cpp/Makefile
+cpp/compile_commands.json

@@ -1,0 +1,84 @@
+/* RESET */
+html, body, #root {
+    height: 100%;
+    width: 100%;
+    margin: 0;
+    padding: 0;
+    overflow: hidden; /* Prevent page-level scroll */
+}
+
+/* MAIN LAYOUT GRID */
+.app-grid {
+    display: grid;
+    height: 100vh;
+    width: 100vw;
+    /* Two rows: Header (auto-sized), Main Content (fills rest) */
+    grid-template-rows: auto 1fr; 
+    /* Background color from Bootstrap variable */
+    background-color: var(--bs-body-bg);
+    color: var(--bs-body-color);
+}
+
+/* HEADER AREA */
+.header-area {
+    grid-row: 1;
+    border-bottom: 1px solid var(--bs-border-color);
+    padding: 1rem;
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    background-color: var(--bs-body-bg); /* Ensure opaque background */
+}
+
+/* CONTENT AREA (Scope + Controls) */
+.content-area {
+    grid-row: 2;
+    display: grid;
+    /* Two columns: Scope (fills space), Controls (fixed width 350px) */
+    grid-template-columns: 1fr 350px; 
+    overflow: hidden; /* Stop content from pushing layout */
+    height: 100%;
+}
+
+/* 1. SCOPE PANEL */
+.scope-panel {
+    position: relative;
+    overflow: hidden;
+    border-right: 1px solid var(--bs-border-color);
+    background-color: var(--bs-body-bg);
+}
+
+/* 2. CONTROLS PANEL */
+.controls-panel {
+    display: flex;
+    flex-direction: column;
+    height: 100%;
+    overflow: hidden; /* Contain the scrollbar inside */
+    background-color: var(--bs-body-bg);
+}
+
+/* SCROLLABLE LIST INSIDE CONTROLS */
+.controls-scroll {
+    flex-grow: 1;
+    overflow-y: auto; /* Scroll ONLY here */
+    padding-bottom: 2rem; /* Space at bottom */
+}
+
+/* SCROLLBAR STYLING */
+.controls-scroll::-webkit-scrollbar { width: 8px; }
+.controls-scroll::-webkit-scrollbar-track { background: transparent; }
+.controls-scroll::-webkit-scrollbar-thumb { 
+    background-color: var(--bs-secondary); 
+    border-radius: 4px; 
+}
+
+/* TRIGGER LINE */
+.trigger-line { transition: opacity 0.3s ease; }
+
+/* MOBILE RESPONSIVENESS */
+@media (max-width: 768px) {
+    .content-area {
+        grid-template-columns: 1fr; /* Stack vertically */
+        grid-template-rows: 50vh 1fr; /* Scope top, Controls bottom */
+    }
+}
