@@ -8,8 +8,8 @@ import './App.css';
 const CHANNELS = 8;
 const SAMPLES = 128; 
 const WS_URL = process.env.NODE_ENV === 'production'
-  ? ((window.location.protocol === 'https:') ? 'wss://' : 'ws://') + window.location.host
-  : "ws://localhost:8080";
+  ? ((window.location.protocol === 'https:') ? 'wss://' : 'ws://') + window.location.host + "/ws"
+  : "ws://localhost:8080/ws";
 const COLORS = ["#e6194b", "#3cb44b", "#ffe119", "#4363d8", "#f58231", "#911eb4", "#46f0f0", "#f032e6"];
 const H_DIVISIONS = 10;
 const V_DIVISIONS = 8;

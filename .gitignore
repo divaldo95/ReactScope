@@ -58,3 +58,5 @@ cpp/CMakeFiles/
 cpp/cmake_install.cmake
 cpp/Makefile
 cpp/compile_commands.json
+
+build/

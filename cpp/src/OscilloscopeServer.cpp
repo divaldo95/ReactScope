@@ -1,234 +1,194 @@
 #include "OscilloscopeServer.hpp"
+
 #include <iostream>
 
 OscilloscopeServer::OscilloscopeServer(int port) : m_port(port)
 {
-  m_server.clear_access_channels(websocketpp::log::alevel::all);
-  m_server.init_asio();
-
-  m_server.set_open_handler([this](ConnectionHdl hdl) { this->onOpen(hdl); });
-  m_server.set_close_handler([this](ConnectionHdl hdl) { this->onClose(hdl); });
-  m_server.set_message_handler(
-      [this](ConnectionHdl hdl, Server::message_ptr msg)
-      { this->onMessage(hdl, msg); });
-
-  // Register the HTTP handler
-  m_server.set_http_handler([this](ConnectionHdl hdl) { this->onHttp(hdl); });
+    mg_mgr_init(&m_mgr);
 }
 
-OscilloscopeServer::~OscilloscopeServer() { stop(); }
+OscilloscopeServer::~OscilloscopeServer()
+{
+    stop();
+}
+
+void OscilloscopeServer::ev_handler(struct mg_connection *c, int ev, void *ev_data)
+{
+    OscilloscopeServer *s = static_cast<OscilloscopeServer *>(c->fn_data);
+    if (!s)
+        return;
+
+    if (ev == MG_EV_HTTP_MSG)
+    {
+        struct mg_http_message *hm = (struct mg_http_message *)ev_data;
+
+        if (mg_strcmp(hm->uri, mg_str("/ws")) == 0)
+        {
+            mg_ws_upgrade(c, hm, NULL);
+        }
+        else
+        {
+            s->handleHttp(c, hm);
+        }
+    }
+    else if (ev == MG_EV_WS_OPEN)
+    {
+        std::lock_guard<std::mutex> guard(s->m_conLock);
+        s->m_connections.insert(c);
+
+        // Send initial state immediately upon connection
+        json j;
+        j["type"] = "INITIAL_STATE";
+        {
+            std::lock_guard<std::mutex> sGuard(s->m_stateLock);
+            j["running"] = s->m_state.isRunning;
+            j["timeIdx"] = s->m_state.timeBaseIndex;
+            j["trigger"] = {{"level", s->m_state.trigger.level},
+                            {"slope", s->m_state.trigger.slope},
+                            {"mode", s->m_state.trigger.mode},
+                            {"sources", s->m_state.trigger.sources}};
+            j["vScale"] = {
+                {"mode", s->m_state.vScale.mode}, {"min", s->m_state.vScale.min}, {"max", s->m_state.vScale.max}};
+
+            std::vector<json> chList;
+            for (auto const &[id, ch] : s->m_state.channels)
+            {
+                chList.push_back({{"id", id}, {"enabled", ch.enabled}, {"voltDiv", ch.voltDiv}, {"offset", ch.offset}});
+            }
+            j["channels"] = chList;
+        }
+        std::string out = j.dump();
+        mg_ws_send(c, out.c_str(), out.size(), WEBSOCKET_OP_TEXT);
+    }
+    else if (ev == MG_EV_WS_MSG)
+    {
+        struct mg_ws_message *wm = (struct mg_ws_message *)ev_data;
+        s->handleWsMessage(c, wm);
+    }
+    else if (ev == MG_EV_CLOSE)
+    {
+        std::lock_guard<std::mutex> guard(s->m_conLock);
+        s->m_connections.erase(c);
+    }
+}
 
 void OscilloscopeServer::run()
 {
-  m_server.listen(m_port);
-  m_server.start_accept();
-  m_serverThread = std::thread([this]() { m_server.run(); });
-  std::cout << "Server listening on port " << m_port << std::endl;
+    std::string url = "http://0.0.0.0:" + std::to_string(m_port);
+    if (mg_http_listen(&m_mgr, url.c_str(), ev_handler, this) == NULL)
+    {
+        throw std::runtime_error("Failed to start Mongoose listener");
+    }
+
+    m_serverThread = std::thread([this]() {
+        while (!m_exit)
+        {
+            mg_mgr_poll(&m_mgr, 50); // High-performance polling
+        }
+    });
+    std::cout << "Mongoose Server listening on port " << m_port << std::endl;
 }
 
 void OscilloscopeServer::stop()
 {
-  m_server.stop();
-  if (m_serverThread.joinable())
-    m_serverThread.join();
+    m_exit = true;
+    if (m_serverThread.joinable())
+        m_serverThread.join();
+    mg_mgr_free(&m_mgr);
 }
 
 SystemState OscilloscopeServer::getState()
 {
-  std::lock_guard<std::mutex> guard(m_stateLock);
-  return m_state;
+    std::lock_guard<std::mutex> guard(m_stateLock);
+    return m_state;
 }
 
-void OscilloscopeServer::onOpen(ConnectionHdl hdl)
+void OscilloscopeServer::handleHttp(struct mg_connection *c, struct mg_http_message *hm)
 {
-  {
-    std::lock_guard<std::mutex> guard(m_conLock);
-    m_connections.insert(hdl);
-  }
-  std::cout << "Client Connected. Sending State..." << std::endl;
-
-  json j;
-  j["type"] = "INITIAL_STATE";
-
-  std::lock_guard<std::mutex> guard(m_stateLock);
-  j["running"] = m_state.isRunning;
-  j["timeIdx"] = m_state.timeBaseIndex;
-
-  // Serialize Trigger
-  j["trigger"] = {{"level", m_state.trigger.level},
-                  {"slope", m_state.trigger.slope},
-                  {"mode", m_state.trigger.mode},
-                  {"sources", m_state.trigger.sources}};
-
-  // Serialize Vertical Scale
-  j["vScale"] = {{"mode", m_state.vScale.mode},
-                 {"min", m_state.vScale.min},
-                 {"max", m_state.vScale.max}};
-
-  // Serialize Channels
-  std::vector<json> chList;
-  for (auto const &[id, ch] : m_state.channels)
-  {
-    chList.push_back({{"id", id},
-                      {"enabled", ch.enabled},
-                      {"voltDiv", ch.voltDiv},
-                      {"offset", ch.offset}});
-  }
-  j["channels"] = chList;
-
-  sendJSON(hdl, j);
+    struct mg_http_serve_opts opts = {.root_dir = m_docRoot.c_str()};
+    mg_http_serve_dir(c, hm, &opts);
 }
 
-void OscilloscopeServer::onClose(ConnectionHdl hdl)
+void OscilloscopeServer::handleWsMessage(struct mg_connection *c, struct mg_ws_message *wm)
 {
-  std::lock_guard<std::mutex> guard(m_conLock);
-  m_connections.erase(hdl);
-}
-
-void OscilloscopeServer::onMessage(ConnectionHdl hdl, Server::message_ptr msg)
-{
-  if (msg->get_opcode() == websocketpp::frame::opcode::text)
-  {
     try
     {
-      auto j = json::parse(msg->get_payload());
-      processCommand(j);
+        std::string payload(wm->data.buf, wm->data.len);
+        auto j = json::parse(payload);
+        processCommand(j);
     }
     catch (const std::exception &e)
     {
-      std::cerr << "JSON Error: " << e.what() << std::endl;
+        std::cerr << "JSON Error: " << e.what() << std::endl;
     }
-  }
 }
 
 void OscilloscopeServer::processCommand(const json &cmd)
 {
-  std::lock_guard<std::mutex> guard(m_stateLock);
-  std::string type = cmd.value("cmd", "");
+    std::lock_guard<std::mutex> guard(m_stateLock);
+    std::string type = cmd.value("cmd", "");
 
-  // --- UPDATE STATE ---
-  if (type == "START")
-    m_state.isRunning = true;
-  else if (type == "STOP")
-    m_state.isRunning = false;
-  else if (type == "SET_TIME")
-    m_state.timeBaseIndex = cmd.value("index", 2);
+    if (type == "START")
+        m_state.isRunning = true;
+    else if (type == "STOP")
+        m_state.isRunning = false;
+    else if (type == "SET_TIME")
+        m_state.timeBaseIndex = cmd.value("index", 2);
+    else if (type == "TOGGLE_CH")
+    {
+        int ch = cmd.value("ch", -1);
+        if (ch >= 0)
+            m_state.channels[ch].enabled = cmd.value("enabled", true);
+    }
+    else if (type == "SET_VOLT")
+    {
+        int ch = cmd.value("ch", -1);
+        if (ch >= 0)
+            m_state.channels[ch].voltDiv = cmd.value("val", 1.0f);
+    }
+    else if (type == "SET_OFFSET")
+    {
+        int ch = cmd.value("ch", -1);
+        if (ch >= 0)
+            m_state.channels[ch].offset = cmd.value("val", 0);
+    }
+    else if (type == "SET_TRIGGER")
+    {
+        m_state.trigger.mode = cmd.value("mode", "OR");
+        m_state.trigger.level = cmd.value("level", 2048);
+        m_state.trigger.slope = cmd.value("slope", "RISING");
+        m_state.trigger.sources = cmd["sources"].get<std::vector<int>>();
+    }
+    else if (type == "SET_V_SCALE")
+    {
+        m_state.vScale.mode = cmd.value("mode", 0);
+        m_state.vScale.min = cmd.value("min", 0);
+        m_state.vScale.max = cmd.value("max", 4096);
+    }
+    else
+        return;
 
-  else if (type == "TOGGLE_CH")
-  {
-    int ch = cmd.value("ch", -1);
-    if (ch >= 0)
-      m_state.channels[ch].enabled = cmd.value("enabled", true);
-  }
-  else if (type == "SET_VOLT")
-  {
-    int ch = cmd.value("ch", -1);
-    if (ch >= 0)
-      m_state.channels[ch].voltDiv = cmd.value("val", 1.0f);
-  }
-  else if (type == "SET_OFFSET")
-  {
-    int ch = cmd.value("ch", -1);
-    if (ch >= 0)
-      m_state.channels[ch].offset = cmd.value("val", 0);
-  }
-  else if (type == "SET_TRIGGER")
-  {
-    m_state.trigger.mode = cmd.value("mode", "OR");
-    m_state.trigger.level = cmd.value("level", 2048);
-    m_state.trigger.slope = cmd.value("slope", "RISING");
-    m_state.trigger.sources = cmd["sources"].get<std::vector<int>>();
-  }
-  else if (type == "SET_V_SCALE")
-  {
-    m_state.vScale.mode = cmd.value("mode", 0);
-    m_state.vScale.min = cmd.value("min", 0);
-    m_state.vScale.max = cmd.value("max", 4096);
-  }
-  else
-  {
-    std::cout << "Unknown command received: " << cmd.dump() << std::endl;
-    return; // Don't broadcast unknown garbage
-  }
-
-  // --- BROADCAST ---
-  // Ha több helyen is meg van nyitva a gui akkor szinkronizálja a beállításokat
-  json update = cmd;
-  update["type"] = "UPDATE";
-  broadcastJSON(update);
+    json update = cmd;
+    update["type"] = "UPDATE";
+    broadcastJSON(update);
 }
 
 void OscilloscopeServer::broadcastJSON(const json &j)
 {
-  std::lock_guard<std::mutex> guard(m_conLock);
-  std::string payload = j.dump();
-  for (auto &hdl : m_connections)
-  {
-    m_server.send(hdl, payload, websocketpp::frame::opcode::text);
-  }
-}
-
-void OscilloscopeServer::sendJSON(ConnectionHdl hdl, const json &j)
-{
-  m_server.send(hdl, j.dump(), websocketpp::frame::opcode::text);
+    std::string payload = j.dump();
+    std::lock_guard<std::mutex> guard(m_conLock);
+    for (auto c : m_connections)
+    {
+        mg_ws_send(c, payload.c_str(), payload.size(), WEBSOCKET_OP_TEXT);
+    }
 }
 
 void OscilloscopeServer::sendWaveforms(const uint16_t *data, size_t size)
 {
-  std::lock_guard<std::mutex> guard(m_conLock);
-  for (auto &hdl : m_connections)
-  {
-    m_server.send(hdl, data, size, websocketpp::frame::opcode::binary);
-  }
-}
-
-std::string getMimeType(const std::string &path)
-{
-  if (path.find(".html") != std::string::npos)
-    return "text/html";
-  if (path.find(".js") != std::string::npos)
-    return "application/javascript";
-  if (path.find(".css") != std::string::npos)
-    return "text/css";
-  if (path.find(".json") != std::string::npos)
-    return "application/json";
-  if (path.find(".png") != std::string::npos)
-    return "image/png";
-  if (path.find(".ico") != std::string::npos)
-    return "image/x-icon";
-  return "text/plain";
-}
-
-void OscilloscopeServer::onHttp(ConnectionHdl hdl)
-{
-  Server::connection_ptr con = m_server.get_con_from_hdl(hdl);
-  std::string path = con->get_resource();
-
-  // Default to index.html if root is requested
-  if (path == "/")
-  {
-    path = "/index.html";
-  }
-
-  // Construct full file path
-  std::string fullPath = m_docRoot + path;
-
-  std::ifstream file(fullPath, std::ios::binary);
-
-  if (file)
-  {
-    // File found: Read it and send response
-    std::stringstream buffer;
-    buffer << file.rdbuf();
-
-    con->set_body(buffer.str());
-    con->set_status(websocketpp::http::status_code::ok);
-    con->replace_header("Content-Type", getMimeType(path));
-  }
-  else
-  {
-    // File not found: 404
-    con->set_body("404 Not Found");
-    con->set_status(websocketpp::http::status_code::not_found);
-  }
+    std::lock_guard<std::mutex> guard(m_conLock);
+    for (auto c : m_connections)
+    {
+        // Mongoose binary send
+        mg_ws_send(c, (const char *)data, size, WEBSOCKET_OP_BINARY);
+    }
 }
